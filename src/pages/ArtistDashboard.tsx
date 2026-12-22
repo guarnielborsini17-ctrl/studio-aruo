@@ -32,6 +32,8 @@ const EMPTY_PRICING: PricingItem = {
 const actionButtonClass =
   'inline-flex items-center justify-center gap-2 rounded-lg border border-glass-border bg-white/[0.035] px-4 py-2 text-sm text-white transition-colors hover:border-accent-blue/60 hover:bg-accent-blue/10 disabled:cursor-not-allowed disabled:opacity-50';
 
+const MAX_WORKS_PER_BETA_USER = 10;
+
 const stageLabels = {
   processing: '正在处理',
   uploading: '正在上传',
@@ -274,9 +276,24 @@ export function ArtistDashboard() {
     }
   };
 
+  const isPermanentAccount = user.accountType === 'permanent';
+  const remainingWorkSlots = isPermanentAccount
+    ? Infinity
+    : Math.max(0, MAX_WORKS_PER_BETA_USER - works.length);
+
   const uploadWork = async () => {
     if (workFiles.length === 0 || uploading) {
       setNotice('请先选择图片。');
+      return;
+    }
+
+    if (!isPermanentAccount && remainingWorkSlots <= 0) {
+      setNotice(`内测账号最多上传 ${MAX_WORKS_PER_BETA_USER} 张作品，请先删除旧作品后再上传。`);
+      return;
+    }
+
+    if (!isPermanentAccount && workFiles.length > remainingWorkSlots) {
+      setNotice(`当前最多还可上传 ${remainingWorkSlots} 张作品（内测账号上限 ${MAX_WORKS_PER_BETA_USER} 张），请减少所选图片数量。`);
       return;
     }
 
@@ -306,11 +323,13 @@ export function ArtistDashboard() {
       setUploadPosition({ current: 0, total: 0 });
       setUploadStage('');
 
+      const hasLimitFailure = result.failed.some((item) => item.reason.includes('work_limit_reached'));
       const summary = `${result.succeeded.length} 张上传成功${
         result.failed.length ? `，${result.failed.length} 张上传失败` : ''
       }。`;
       const failedNames = result.failed.map((item) => item.fileName).join('、');
-      setNotice(failedNames ? `${summary} 失败文件：${failedNames}` : summary);
+      const limitHint = hasLimitFailure ? `（已达内测账号 ${MAX_WORKS_PER_BETA_USER} 张上限）` : '';
+      setNotice(failedNames ? `${summary}${limitHint} 失败文件：${failedNames}` : summary);
     } catch {
       setNotice('批量上传未能开始，请稍后再试。');
     } finally {
@@ -621,11 +640,16 @@ export function ArtistDashboard() {
                 <button
                   type="button"
                   className="rounded-lg border border-glass-border px-4 py-2 text-center text-sm text-white hover:border-accent-blue/60 hover:bg-accent-blue/10 disabled:cursor-not-allowed disabled:opacity-50"
-                  disabled={uploading}
+                  disabled={uploading || (!isPermanentAccount && remainingWorkSlots <= 0)}
                   onClick={() => workFileInputRef.current?.click()}
                 >
                   选择图片
                 </button>
+                <span className="text-xs text-text-secondary">
+                  {isPermanentAccount
+                    ? `已上传 ${works.length} 张（永久账号不限数量）`
+                    : `已上传 ${works.length} / ${MAX_WORKS_PER_BETA_USER} 张（还可上传 ${remainingWorkSlots} 张）`}
+                </span>
                 <input
                   ref={workFileInputRef}
                   className="sr-only"

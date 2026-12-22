@@ -36,6 +36,16 @@ export function isAcceptedWorkImageInput(value: string) {
   return isValidBlobImageUrl(value) || isValidInlineImageUrl(value);
 }
 
+export const MAX_WORKS_PER_BETA_USER = 10;
+
+export function getBetaWorkLimit(value: string | undefined = process.env.BETA_WORK_LIMIT) {
+  if (!value || !/^\d+$/.test(value)) {
+    return MAX_WORKS_PER_BETA_USER;
+  }
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : MAX_WORKS_PER_BETA_USER;
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (!requireMethod(req, res, ['GET', 'POST'])) {
     return;
@@ -71,11 +81,59 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return;
   }
 
+  const betaWorkLimit = getBetaWorkLimit();
   const rows = await sql`
-    INSERT INTO works (user_id, title, description, image_url, image_path)
-    VALUES (${user.id}, ${title}, ${description}, ${imageUrl}, ${imagePath})
-    RETURNING *
+    WITH work_lock AS (
+      SELECT pg_advisory_xact_lock(hashtextextended(${user.id}, 0))
+    ),
+    account AS (
+      SELECT id, account_type
+      FROM users
+      CROSS JOIN work_lock
+      WHERE id = ${user.id}
+      LIMIT 1
+    ),
+    existing_count AS (
+      SELECT COUNT(*)::int AS cnt
+      FROM works
+      CROSS JOIN work_lock
+      WHERE user_id = ${user.id}
+    ),
+    inserted AS (
+      INSERT INTO works (user_id, title, description, image_url, image_path)
+      SELECT account.id, ${title}, ${description}, ${imageUrl}, ${imagePath}
+      FROM account
+      CROSS JOIN existing_count
+      WHERE account.account_type = 'permanent' OR existing_count.cnt < ${betaWorkLimit}
+      RETURNING *
+    )
+    SELECT
+      (SELECT account_type FROM account) AS account_type,
+      (SELECT cnt FROM existing_count) AS existing_count,
+      inserted.*
+    FROM (SELECT 1) AS _seed
+    LEFT JOIN inserted ON true
   `;
 
-  sendJson(res, 201, { work: mapWork(rows[0] as Parameters<typeof mapWork>[0]) });
+  const row = rows[0] as (Parameters<typeof mapWork>[0] & {
+    id?: string | null;
+    account_type?: string | null;
+    existing_count?: number | null;
+  }) | undefined;
+
+  if (!row?.account_type) {
+    sendJson(res, 401, { error: 'unauthenticated' });
+    return;
+  }
+
+  if (!row.id) {
+    sendJson(res, 409, {
+      error: 'work_limit_reached',
+      limit: betaWorkLimit,
+      current: Number(row.existing_count ?? betaWorkLimit),
+    });
+    return;
+  }
+
+  sendJson(res, 201, { work: mapWork(row) });
 }
